@@ -1,4 +1,5 @@
 import { auth } from "@/lib/auth";
+import { scheduleMondaySync } from "@/lib/monday/sync";
 import { prisma } from "@/lib/prisma";
 import { splitNotices } from "@/lib/announcements";
 import {
@@ -25,6 +26,9 @@ export async function fetchBoardProps() {
   const now = new Date();
   // If a plan was scheduled for today, push it onto the live board (once/day).
   await applyDueSchedules(now);
+  // Wall displays refresh all day, so they keep the Monday sync cycle turning
+  // even when nobody has the admin panel open. Throttled; no-op when off.
+  await scheduleMondaySync();
 
   const [positions, employees, jobs, activeNotices, dashboardName] =
     await Promise.all([

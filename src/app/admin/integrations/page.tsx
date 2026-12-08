@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useAdminGuard } from "@/lib/useAdminGuard";
+import { MondayIntegration } from "@/components/MondayIntegration";
 
 type Config = {
   enabled: boolean;
@@ -561,6 +562,8 @@ export default function IntegrationsPage() {
           </div>
         )}
       </div>
+
+      <MondayIntegration />
     </div>
   );
 }

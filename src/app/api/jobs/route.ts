@@ -2,12 +2,15 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireStaff } from "@/lib/rbac";
 import { logActivity, getActorName } from "@/lib/activity";
+import { queueJobPush, scheduleMondaySync } from "@/lib/monday/sync";
 
 export async function GET() {
   const jobs = await prisma.job.findMany({
     include: { assignedEmployee: { include: { position: true } } },
     orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
   });
+  // Pull Monday edits on the background cycle (no-op when not connected).
+  await scheduleMondaySync();
   return NextResponse.json(jobs);
 }
 
@@ -50,6 +53,7 @@ export async function POST(req: Request) {
     },
   });
   await logActivity("Side Task", `${job.title}: ${createdAction}`);
+  await queueJobPush(job.id);
 
   return NextResponse.json(job, { status: 201 });
 }

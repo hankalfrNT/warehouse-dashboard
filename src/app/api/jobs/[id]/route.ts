@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requireStaff } from "@/lib/rbac";
 import { logActivity, getActorName } from "@/lib/activity";
+import { queueJobDelete, queueJobPush } from "@/lib/monday/sync";
 
 const STATUS_ACTIONS: Record<string, string> = {
   UNASSIGNED: "Unassigned",
@@ -47,6 +48,7 @@ export async function PATCH(
     },
   });
   await logActivity("Side Task", `${job.title}: ${action}`);
+  await queueJobPush(job.id);
 
   return NextResponse.json(job);
 }
@@ -72,6 +74,7 @@ export async function DELETE(
       },
     });
     await logActivity("Side Task", `${job.title}: Deleted`);
+    await queueJobDelete(id);
   }
 
   return NextResponse.json({ ok: true });

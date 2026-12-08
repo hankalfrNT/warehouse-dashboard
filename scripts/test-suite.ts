@@ -56,6 +56,27 @@ import {
 } from "@/lib/importValues";
 import { splitNotices, MAX_VISIBLE_NOTICES } from "@/lib/announcements";
 import {
+  parseBoardId,
+  parseShiftLabel,
+  guessColumns,
+  validColumnMap,
+  encodeValue,
+  colDate,
+  planEmployeeSync,
+  decideJobDirection,
+  jobFingerprint,
+  itemToJobFields,
+  jobToFields,
+  resolveEmployeeName,
+  summarizeAttendance,
+  shiftLabelFor,
+  DEFAULT_JOB_STATUS_LABELS,
+  EMPLOYEE_FIELDS,
+  JOB_FIELDS,
+  type MondayItem,
+  type LocalEmployee,
+} from "@/lib/monday/mapping";
+import {
   priorityLabel,
   priorityBadgeClass,
   PRIORITY_LEVELS,
@@ -1181,9 +1202,220 @@ async function httpTests(roster: { length: number }) {
 }
 
 // ===========================================================================
+// Monday.com sync rules (src/lib/monday/mapping.ts). Columns mirror the real
+// "Warehouse Employees" board the integration was built against.
+function mondayTests() {
+  group("monday.parseBoardId");
+  eq("bare id", parseBoardId("18418056116"), "18418056116");
+  eq("board url", parseBoardId("https://x.monday.com/boards/18418056116"), "18418056116");
+  eq("view url", parseBoardId("https://x.monday.com/boards/42/views/7"), "42");
+  eq("junk", parseBoardId("hello"), "");
+
+  group("monday.parseShiftLabel");
+  eq("1st Shift (6-2)", parseShiftLabel("1st Shift (6-2)"), "FIRST");
+  eq("2nd Shift (2-10)", parseShiftLabel("2nd Shift (2-10)"), "SECOND");
+  eq("hours don't confuse it", parseShiftLabel("3rd Shift (10 -6)"), "THIRD");
+  eq("words", parseShiftLabel("Second"), "SECOND");
+  eq("blank", parseShiftLabel(""), null);
+  eq("reuses an existing label", shiftLabelFor("THIRD", ["1st Shift (6-2)", "3rd Shift (10 -6)"]), "3rd Shift (10 -6)");
+  eq("falls back to plain name", shiftLabelFor("FIRST", []), "1st Shift");
+
+  const empColumns = [
+    { id: "name", title: "Name", type: "name" },
+    { id: "text_mm9584aq", title: "Employee #", type: "text" },
+    { id: "date4", title: "Starting Date", type: "date" },
+    { id: "status", title: "Status", type: "status" },
+    { id: "color_mm4can06", title: "Shift", type: "status" },
+    { id: "status_1", title: "Position", type: "status" },
+    { id: "text1", title: "Locker #", type: "text" },
+    { id: "text_mm957fqf", title: "RFGen #", type: "text" },
+  ];
+  group("monday.guessColumns");
+  const empMap = guessColumns(empColumns, EMPLOYEE_FIELDS);
+  eq("employee board", empMap, {
+    number: "text_mm9584aq",
+    startDate: "date4",
+    status: "status",
+    shift: "color_mm4can06",
+    misc1: "text1",
+  });
+  eq(
+    "task board",
+    guessColumns(
+      [
+        { id: "s", title: "Status", type: "status" },
+        { id: "a", title: "Assigned To", type: "text" },
+        { id: "d", title: "Due date", type: "date" },
+        { id: "p", title: "Priority", type: "status" },
+      ],
+      JOB_FIELDS
+    ),
+    { status: "s", assignee: "a", dueDate: "d", priority: "p" }
+  );
+  eq(
+    "drops a mapping whose column is gone or the wrong type",
+    validColumnMap({ number: "gone", status: "status", shift: "date4" }, empColumns, EMPLOYEE_FIELDS),
+    { status: "status" }
+  );
+
+  group("monday.encodeValue");
+  eq("status", encodeValue("status", "Done"), { label: "Done" });
+  eq("date", encodeValue("date", "2026-12-08"), { date: "2026-12-08" });
+  eq("numbers", encodeValue("numbers", 7), "7");
+  eq("clear date", encodeValue("date", null), {});
+  eq("people not written", encodeValue("people", "x"), undefined);
+
+  const item = (
+    id: string,
+    name: string,
+    cols: Record<string, string | null>,
+    group = "Active Employees"
+  ): MondayItem => ({
+    id,
+    name,
+    group: { id: "g", title: group },
+    updated_at: "2026-12-08T12:00:00Z",
+    column_values: Object.entries(cols).map(([cid, text]) => ({
+      id: cid,
+      text,
+      value: cid === "date4" && text ? JSON.stringify({ date: text }) : null,
+    })),
+  });
+  group("monday.colDate");
+  eq("reads the stored date", colDate(item("1", "x", { date4: "2025-03-01" }), "date4"), "2025-03-01");
+
+  group("monday.planEmployeeSync");
+  const emp = (id: string, name: string, extra: Partial<LocalEmployee> = {}): LocalEmployee => ({
+    id, name, employeeNumber: null, hireDate: null, shift: null, misc1: null, misc2: null, terminated: false, ...extra,
+  });
+  const opts = { map: empMap, activeLabels: ["active"], termedLabels: ["termed", "terminated"] };
+  const local = [
+    emp("e1", "Dennis Rivera", { employeeNumber: "0042", shift: "FIRST" }),
+    emp("e2", "Ana Lopez"),
+    emp("e3", "Jose Barrera"),
+    emp("e4", "Jose Barrera"),
+    emp("e5", "Sam Old"),
+    emp("e6", "Kim Gone", { terminated: true }),
+    emp("e7", "Boss", { protected: true }),
+  ];
+  const plan = planEmployeeSync(
+    [
+      // matched by number despite a different spelling; shift + locker change
+      item("m1", "Dennis R Rivera", { text_mm9584aq: "0042", status: "Active", color_mm4can06: "2nd Shift (2-10)", text1: "L-12" }),
+      // matched by name (accents/case ignored); blank shift must not wipe
+      item("m2", "ana  LÓPEZ", { status: "Active", date4: "2025-03-01" }),
+      // two Jose Barreras here: not guessed
+      item("m3", "Jose Barrera", { status: "Active" }),
+      // new active hire -> create
+      item("m4", "New Person", { text_mm9584aq: "77", status: "Active", color_mm4can06: "3rd Shift (10 -6)" }),
+      // new hire still being onboarded -> skipped, not created
+      item("m5", "Pending Hire", { status: "Working on it" }, "New Hires / OPEN"),
+      // termed by group even with a stale label
+      item("m6", "Sam Old", { status: "Active" }, "Terminated"),
+      // active again on Monday -> reactivate
+      item("m7", "Kim Gone", { status: "Active" }),
+      // protected account is never terminated
+      item("m8", "Boss", { status: "Termed" }),
+    ],
+    local,
+    [],
+    opts
+  );
+  eq("creates the new active hire only", plan.create.map((c) => [c.fields.name, c.fields.employeeNumber, c.fields.shift]), [["New Person", "77", "THIRD"]]);
+  eq("links by number then name", plan.link.map((l) => [l.employeeId, l.by]), [["e1", "number"], ["e2", "name"], ["e5", "name"], ["e6", "name"], ["e7", "name"]]);
+  eq(
+    "updates from Monday, never blanks",
+    plan.update.map((u) => [u.employeeId, u.changes.map((c) => `${c.field}=${c.to}`)]),
+    [["e1", ["name=Dennis R Rivera", "shift=SECOND", "misc1=L-12"]], ["e2", ["name=ana  LÓPEZ", "hireDate=2025-03-01"]]]
+  );
+  eq("terminates by Terminated group", plan.terminate.map((t) => t.employeeId), ["e5"]);
+  eq("reactivates", plan.reactivate.map((r) => r.employeeId), ["e6"]);
+  ok("shared name is skipped, not guessed", plan.skipped.some((s) => s.itemId === "m3" && /share this name/.test(s.reason)));
+  ok("onboarding hire is skipped", plan.skipped.some((s) => s.itemId === "m5"));
+  ok("protected account is skipped", plan.skipped.some((s) => s.itemId === "m8" && /protected/.test(s.reason)));
+  eq("not on Monday is reported, not terminated", plan.notOnMonday.map((n) => n.employeeId), ["e3", "e4"]);
+
+  const relinked = planEmployeeSync(
+    [item("m1", "Dennis Rivera", { text_mm9584aq: "0042", status: "Active", color_mm4can06: "1st Shift (6-2)" })],
+    local,
+    [{ itemId: "m1", employeeId: "e1" }],
+    opts
+  );
+  eq("an existing link is used and nothing changes", [relinked.link.length, relinked.update.length, relinked.unchanged], [0, 0, 1]);
+
+  group("monday.decideJobDirection");
+  const t = (sec: number) => new Date(Date.UTC(2026, 11, 8, 12, 0, sec));
+  const dir = (localChanged: boolean, remoteChanged: boolean, l = 0, r = 0) =>
+    decideJobDirection({ localChanged, remoteChanged, localUpdatedAt: t(l), remoteUpdatedAt: t(r) });
+  eq("nothing changed", dir(false, false), "none");
+  eq("local edit pushes", dir(true, false), "push");
+  eq("Monday edit pulls", dir(false, true), "pull");
+  eq("both: newer Monday wins", dir(true, true, 10, 40), "pull");
+  eq("both: newer local wins", dir(true, true, 50, 40), "push");
+  eq("both, same second: local wins", dir(true, true, 40, 40), "push");
+
+  group("monday.jobFingerprint");
+  const fpMap = { status: "s", assignee: "a" };
+  const base = { title: "Sweep", status: "DONE" as const, assigneeName: "Ana", dueDate: "2026-12-09", priority: 1, description: null };
+  eq("unmapped fields don't count", jobFingerprint(base, fpMap), jobFingerprint({ ...base, dueDate: null, priority: 0 }, fpMap));
+  ok("a mapped field does", jobFingerprint(base, fpMap) !== jobFingerprint({ ...base, status: "IN_PROGRESS" }, fpMap));
+  eq(
+    "Monday read-back matches the pushed task",
+    jobFingerprint(
+      itemToJobFields(
+        { id: "1", name: "Sweep", column_values: [{ id: "s", text: "Done", value: null }, { id: "a", text: "Ana", value: null }] },
+        fpMap,
+        DEFAULT_JOB_STATUS_LABELS
+      ),
+      fpMap
+    ),
+    jobFingerprint(base, fpMap)
+  );
+
+  group("monday.job fields");
+  const jobMap = { status: "s", assignee: "a", dueDate: "d", priority: "p" };
+  eq(
+    "job -> Monday",
+    jobToFields({ id: "j", title: "Sweep dock 4", description: null, status: "IN_PROGRESS", assigneeName: "Ana Lopez", dueDate: "2026-12-09", priority: 2 }, DEFAULT_JOB_STATUS_LABELS, "status"),
+    { status: "Working on it", assignee: "Ana Lopez", dueDate: "2026-12-09", priority: "Urgent", description: null }
+  );
+  const back = itemToJobFields(
+    { id: "1", name: "Sweep dock 4", column_values: [
+      { id: "s", text: "done", value: null },
+      { id: "a", text: "Ana Lopez", value: null },
+      { id: "d", text: "2026-12-09", value: JSON.stringify({ date: "2026-12-09" }) },
+      { id: "p", text: "High", value: null },
+    ] },
+    jobMap,
+    DEFAULT_JOB_STATUS_LABELS
+  );
+  eq("Monday -> job", back, { title: "Sweep dock 4", status: "DONE", assigneeName: "Ana Lopez", dueDate: "2026-12-09", priority: 1 });
+  const stuck = itemToJobFields({ id: "1", name: "x", column_values: [{ id: "s", text: "Stuck", value: null }] }, { status: "s" }, DEFAULT_JOB_STATUS_LABELS);
+  ok("unknown status label leaves status alone", !("status" in stuck));
+
+  group("monday.resolveEmployeeName");
+  const people = [{ id: "1", name: "Dennis Rivera" }, { id: "2", name: "Dennis Smith" }, { id: "3", name: "Ana López" }];
+  eq("exact, accent-insensitive", resolveEmployeeName("ana lopez", people), "3");
+  eq("first name + initial", resolveEmployeeName("Dennis R.", people), "1");
+  eq("ambiguous first name", resolveEmployeeName("Dennis", people), null);
+  eq("unknown", resolveEmployeeName("Nobody", people), null);
+
+  group("monday.summarizeAttendance");
+  const sum = summarizeAttendance("2026-12-08", [
+    { employeeName: "B", shift: "FIRST", status: "PRESENT" },
+    { employeeName: "A", shift: "FIRST", status: "ABSENT" },
+    { employeeName: "C", shift: "FIRST", status: "PTO" },
+    { employeeName: "D", shift: "SECOND", status: "CALLED_OUT" },
+    { employeeName: "E", shift: null, status: "ABSENT" },
+  ]);
+  eq("per shift counts", sum.map((s) => [s.shift, s.present, s.total, s.absent, s.calledOut, s.pto]), [["FIRST", 1, 3, 1, 0, 1], ["SECOND", 0, 1, 0, 1, 0]]);
+  eq("who was out", sum[0].names, "Absent: A\nPTO: C");
+}
+
 async function main() {
   const now = new Date();
   unitTests();
+  mondayTests();
   const { specs } = await seed(now);
   const { roster } = await dbTests(now, specs);
   rotationTests(specs);

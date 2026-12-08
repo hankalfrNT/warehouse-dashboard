@@ -73,6 +73,7 @@ model Location {
   activityLogs         ActivityLog[]
   screens              Screen[]
   settings             LocationSetting[]
+  mondayLinks          MondayLink[]
 }
 
 // Per-location display settings (dashboard name, branding, scroll speed,
@@ -457,4 +458,26 @@ model ActivityLog {
 
   @@index([locationId, createdAt])
   @@index([subjectId])
+}
+
+// Which Monday.com item mirrors which local record, per location. kind is
+// "employee", "job" or "attendance"; localId is the record id (for attendance,
+// "YYYY-MM-DD|SHIFT"). The two timestamps are what each side looked like at the
+// last sync, so the next sync can tell which side changed since. hash is a
+// digest of what was last pushed, so unchanged records are not re-sent.
+model MondayLink {
+  id              String    @id @default(cuid())
+  location        Location  @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  locationId      String    @default("")
+  kind            String
+  localId         String
+  itemId          String
+  remoteUpdatedAt DateTime?
+  localUpdatedAt  DateTime?
+  hash            String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([locationId, kind, localId])
+  @@unique([locationId, kind, itemId])
 }

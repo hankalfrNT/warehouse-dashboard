@@ -161,6 +161,41 @@ restarts, but the CSP header is baked into the build output and goes on being
 sent until the next deploy. Framing stops working either way, because the
 session cookie is no longer sent.
 
+## Monday.com sync
+
+Admin → Setup → Integrations → **Monday.com**, per location. Paste a Monday API
+token (avatar → Developers → My access tokens; the sync acts as that person),
+then connect any of three boards. Each works on its own; columns are matched
+by title automatically and can be changed in the dropdowns.
+
+- **Employees (Monday → dashboard).** Monday is the roster's source of truth.
+  People are matched by Employee #, then exact name (accents and case
+  ignored); a name two people share is reported, never guessed. **Preview
+  changes** shows who would be added, updated, terminated or reactivated, and
+  nothing changes until **Apply**. Status labels for active / termed are
+  configurable, and a "Terminated" group also counts as termed. Anyone else
+  (e.g. a new hire still "Working on it") is left alone. Blank Monday cells
+  never wipe dashboard data, and nobody is terminated just for being missing
+  from Monday. Optional: apply automatically on every sync.
+- **Side tasks (both ways).** Creating, editing or deleting a task here pushes
+  to Monday straight after the request (deletes archive the item, which is
+  restorable for 30 days). Monday edits are pulled on the sync cycle. If both
+  sides changed since the last sync, the more recent edit wins. Monday-side
+  changes are detected by content, not just `updated_at` (which is only
+  accurate to the second). "Assigned to" is a text column holding the
+  employee's name.
+- **Attendance (dashboard → Monday).** One item per day per shift with
+  present / scheduled / absent / called out / PTO counts and who was out,
+  built from the attendance history the admin dashboard records. Today and
+  yesterday are kept current; unchanged days aren't re-sent.
+
+There is no separate scheduler: wall displays and the admin panel already
+refresh every ~15s, and each refresh lets the sync run if its interval (60s to
+1h, default 2 min) has passed. **Sync now** runs it immediately; the last
+result shows under the buttons. Which Monday item mirrors which record is kept
+in the `MondayLink` table. `MONDAY_API_URL` overrides the API endpoint (for
+testing only).
+
 ## Project structure
 
 ```

@@ -28,6 +28,7 @@ const TENANT_MODELS = new Set([
   "Job",
   "TaskLog",
   "ActivityLog",
+  "MondayLink",
 ]);
 
 // Operations whose `where` is a collection filter we can safely constrain to

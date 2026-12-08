@@ -18,6 +18,7 @@ import { recordLunchHistory, purgeOldLunchHistory } from "@/lib/lunchHistory";
 import { recordAttendance, purgeOldAttendance } from "@/lib/attendanceHistory";
 import { getBranding, getShiftBounds } from "@/lib/settings";
 import { getActiveLaborShare } from "@/lib/laborShareServer";
+import { scheduleMondaySync } from "@/lib/monday/sync";
 
 export const dynamic = "force-dynamic";
 
@@ -171,6 +172,8 @@ export default async function AdminDashboardPage() {
   } catch (e) {
     console.error("snapshot failed:", e);
   }
+  // Monday.com: send attendance and pull task edits on the background cycle.
+  await scheduleMondaySync();
 
   const toDto = (n: {
     id: string;
