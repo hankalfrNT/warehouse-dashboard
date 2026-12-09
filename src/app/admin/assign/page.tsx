@@ -17,6 +17,7 @@ import {
 import { ShiftHandoffEditor } from "@/components/ShiftHandoffEditor";
 import { TasksPeek } from "@/components/TasksPeek";
 import { LaborShareEditor } from "@/components/LaborShareEditor";
+import { AssignmentExport } from "@/components/AssignmentExport";
 import {
   shiftEndDate,
   shiftStartDate,
@@ -1154,6 +1155,15 @@ export default function AssignPage() {
           </button>
         )}
       </div>
+
+      {!scheduleMode && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800 bg-zinc-900 px-3 py-2">
+          <span className="text-sm text-zinc-400">
+            Today&apos;s assignments: name, position, open tasks and lunch
+          </span>
+          <AssignmentExport />
+        </div>
+      )}
 
       <p className="mb-4 text-sm text-zinc-400">
         {scheduleMode ? (

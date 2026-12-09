@@ -55,6 +55,7 @@ import {
   suggestPositions,
 } from "@/lib/importValues";
 import { splitNotices, MAX_VISIBLE_NOTICES } from "@/lib/announcements";
+import { buildAssignmentSheet, lunchText, taskText } from "@/lib/assignmentSheet";
 import {
   parseBoardId,
   parseShiftLabel,
@@ -1412,10 +1413,77 @@ function mondayTests() {
   eq("who was out", sum[0].names, "Absent: A\nPTO: C");
 }
 
+// The Assign page's PDF / Excel export (src/lib/assignmentSheet.ts).
+function assignmentSheetTests() {
+  group("assignmentSheet.lunchText");
+  eq("start only adds 30 min", lunchText("11:30", null), "11:30 AM – 12:00 PM");
+  eq("explicit end", lunchText("23:45", "00:15"), "11:45 PM – 12:15 AM");
+  eq("no lunch", lunchText(null, null), "");
+  eq("malformed", lunchText("noon", null), "");
+
+  group("assignmentSheet.taskText");
+  const job = (o: Partial<Parameters<typeof taskText>[0]> = {}) => ({
+    title: "Sweep dock 4", status: "ASSIGNED", priority: 0, dueDate: null, assignedEmployeeId: "e1", ...o,
+  });
+  eq("plain task stays short", taskText(job()), "Sweep dock 4");
+  eq(
+    "priority, due date, progress",
+    taskText(job({ priority: 2, dueDate: new Date("2026-12-10T00:00:00Z"), status: "IN_PROGRESS" })),
+    "Sweep dock 4 (Urgent, due Dec 10, in progress)"
+  );
+
+  group("assignmentSheet.buildAssignmentSheet");
+  const noon = new Date("2026-12-09T17:00:00Z"); // 12:00 PM Eastern, 1st shift
+  const pos = (title: string, sortOrder: number) => ({ title, sortOrder });
+  const emp = (id: string, name: string, o: Record<string, unknown> = {}) => ({
+    id, name, shift: "FIRST", attendance: "PRESENT", comingInAt: null, coverUntil: null,
+    lunchStart: null, lunchEnd: null, position: null, ...o,
+  }) as Parameters<typeof buildAssignmentSheet>[0]["employees"][number];
+  const employees = [
+    emp("a", "Ana", { position: pos("Receiving", 2), lunchStart: "11:00" }),
+    emp("b", "Ben", { position: pos("Shipping", 1) }),
+    emp("c", "Cal", { position: pos("Receiving", 2) }),
+    emp("d", "Dee"), // no position, but has a task
+    emp("e", "Eve"), // no position, no task: left off
+    emp("f", "Fay", { position: pos("Shipping", 1), attendance: "ABSENT" }),
+    emp("g", "Gus", { position: pos("Putaway", 3), shift: "SECOND" }),
+    // 2nd-shift person covering 1st today
+    emp("h", "Hal", {
+      position: pos("Putaway", 3), shift: "SECOND",
+      comingInAt: new Date("2026-12-09T12:00:00Z"), coverUntil: new Date("2026-12-09T19:00:00Z"),
+    }),
+  ];
+  const jobs = [
+    { title: "Label pallets", status: "ASSIGNED", priority: 0, dueDate: null, assignedEmployeeId: "d" },
+    { title: "Old task", status: "DONE", priority: 2, dueDate: null, assignedEmployeeId: "a" },
+    { title: "Count aisle 9", status: "ASSIGNED", priority: 0, dueDate: null, assignedEmployeeId: "a" },
+    { title: "Fix wrap", status: "ASSIGNED", priority: 2, dueDate: null, assignedEmployeeId: "a" },
+  ];
+  const laborShare = [{ name: "Loaner", shift: "FIRST", position: pos("Shipping", 1) }];
+  const args = { employees, jobs, laborShare, now: noon, bounds: DEFAULT_SHIFT_BOUNDS, currentShift: "FIRST" as const };
+  const cur = buildAssignmentSheet({ ...args, scope: "current" });
+  eq("current shift only", cur.map((s) => s.shift), ["FIRST"]);
+  eq(
+    "who's on it, in board order",
+    cur[0].rows.map((r) => `${r.name}:${r.position}`),
+    ["Ben:Shipping", "Loaner:Shipping", "Ana:Receiving", "Cal:Receiving", "Hal:Putaway", "Dee:Unassigned"]
+  );
+  eq("open tasks, most urgent first; done left off", cur[0].rows.find((r) => r.name === "Ana")?.tasks, ["Fix wrap (Urgent)", "Count aisle 9"]);
+  eq("lunch shown", cur[0].rows.find((r) => r.name === "Ana")?.lunch, "11:00 AM – 11:30 AM");
+  ok("labor share flagged", !!cur[0].rows.find((r) => r.name === "Loaner")?.laborShare);
+  const all = buildAssignmentSheet({ ...args, scope: "all" });
+  eq("all shifts, in order", all.map((s) => [s.shift, s.rows.map((r) => r.name)]), [
+    ["FIRST", ["Ben", "Loaner", "Ana", "Cal", "Hal", "Dee"]],
+    ["SECOND", ["Gus"]],
+    ["THIRD", []],
+  ]);
+}
+
 async function main() {
   const now = new Date();
   unitTests();
   mondayTests();
+  assignmentSheetTests();
   const { specs } = await seed(now);
   const { roster } = await dbTests(now, specs);
   rotationTests(specs);
